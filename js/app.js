@@ -256,7 +256,7 @@ function submitForm() {
   btn.classList.add("loading");
   btn.disabled = true;
 
-  fetch("https://lucifer641.app.n8n.cloud/webhook/blog-post-production", {
+  fetch("https://lucifer641.app.n8n.cloud/webhook-test/blog-post-production", {
     method: "POST",
     body: formData
   })

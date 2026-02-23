@@ -2,29 +2,62 @@
   "nodes": [
     {
       "parameters": {
-        "jsCode": "/**\n * Normalize incoming title.\n * Falls back safely through possible locations and defaults to \"Untitled\".\n */\nconst title =\n  $json.title ??\n  $json.body?.title ??\n  'Untitled';\n\n/**\n * Extract raw blocks and blog IDs from either root or body payload.\n * These may arrive as arrays or stringified JSON.\n */\nconst rawBlocks =\n  $json.blocks ??\n  $json.body?.blocks;\n\nconst rawBlogIds =\n  $json.blogIds ??\n  $json.body?.blogIds;\n\n/**\n * Safely parses an input into an array.\n * - Accepts arrays directly\n * - Attempts to parse stringified JSON arrays\n * - Gracefully fails to an empty array on invalid input\n */\nfunction safeParseArray(input) {\n  if (!input) return [];\n  if (Array.isArray(input)) return input;\n  if (typeof input !== 'string') return [];\n\n  try {\n    let cleaned = input.trim();\n\n    // Remove accidental wrapping quotes (common in webhook payloads)\n    if (\n      (cleaned.startsWith('\"') && cleaned.endsWith('\"')) ||\n      (cleaned.startsWith(\"'\") && cleaned.endsWith(\"'\"))\n    ) {\n      cleaned = cleaned.slice(1, -1);\n    }\n\n    const parsed = JSON.parse(cleaned);\n    return Array.isArray(parsed) ? parsed : [];\n  } catch {\n    // Fail silently to ensure workflow stability\n    return [];\n  }\n}\n\n/**\n * Parse blocks and blog IDs into guaranteed arrays\n */\nconst blocks = safeParseArray(rawBlocks);\nconst blogIds = safeParseArray(rawBlogIds);\n\n/**\n * Binary payload map (e.g., uploaded images)\n */\nconst binaries = $binary || {};\nconst output = [];\n\n/**\n * Create one output item per image block.\n * Each item carries:\n * - The specific image binary\n * - Full content context (blocks, title, blogIds)\n */\nblocks.forEach(block => {\n  if (\n    block?.type === 'image' &&\n    block?.fileKey &&\n    binaries[block.fileKey]\n  ) {\n    output.push({\n      json: {\n        fileKey: block.fileKey,\n        blocks,\n        title,\n        blogIds\n      },\n      binary: {\n        image: binaries[block.fileKey]\n      }\n    });\n  }\n});\n\n/**\n * If no image blocks exist, still forward the content payload\n * to keep downstream nodes functional.\n */\nif (output.length === 0) {\n  return [{\n    json: {\n      blocks,\n      title,\n      blogIds\n    }\n  }];\n}\n\n/**\n * Return one item per image when images are present\n */\nreturn output;\n"
+        "jsCode": "/**\n * HUMANIZATION #2 — RANDOMIZED WAIT WITH BUSINESS-HOURS BIAS\n *\n * Instead of a flat random delay, we weight the wait time based on\n * how many blogs have already been posted this session.\n * - Early posts: short delay (2–4s) — still warming up\n * - Middle posts: medium delay (4–8s) — steady pace\n * - Later posts: slightly longer (6–12s) — natural fatigue simulation\n *\n * This creates a realistic \"human posting session\" rhythm.\n */\n\nconst globalData = $getWorkflowStaticData('global');\nconst postsSoFar = Array.isArray(globalData.blogPostResults)\n  ? globalData.blogPostResults.length\n  : 0;\n\nlet minWait, maxWait;\n\nif (postsSoFar === 0) {\n  // First post — short warmup delay\n  minWait = 2; maxWait = 4;\n} else if (postsSoFar < 3) {\n  // Early posts — moderate pace\n  minWait = 3; maxWait = 7;\n} else {\n  // Later posts — slowing down naturally\n  minWait = 5; maxWait = 12;\n}\n\nconst waitSeconds = Math.floor(Math.random() * (maxWait - minWait + 1)) + minWait;\n\n// Store the chosen wait in item so the Wait node can use it\nreturn [{\n  json: {\n    ...$input.first().json,\n    _humanWaitSeconds: waitSeconds\n  }\n}];\n"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        -2320,
-        -384
+        4544,
+        1520
       ],
-      "id": "2082e2b2-9554-4312-9d33-f0465a708685",
-      "name": "Extract Blocks & Images1"
+      "id": "26d7de37-471d-4e4b-8224-4ec720baee04",
+      "name": "Calculate – Human Wait Time"
     },
     {
       "parameters": {
-        "jsCode": "const items = $input.all();\nconst source = items[0];\n\nconst title = source.json.title || 'Untitled';\nconst blocks = source.json.blocks || [];\nconst imageMap = source.json.imageMap || {};\nconst blogIds = source.json.blogIds || [];\n\nlet html = '';\n\n// Escape HTML safely\nconst escapeHtml = (str) =>\n  str.replace(/&/g, '&amp;')\n     .replace(/</g, '&lt;')\n     .replace(/>/g, '&gt;')\n     .replace(/\\n/g, '<br>');\n\n// Build HTML in correct order\nblocks.forEach(block => {\n\n  if (block.type === 'text' && block.value) {\n    html += `<p>${escapeHtml(block.value)}</p>\\n`;\n  }\n\n  if (block.type === 'image') {\n    const url = imageMap[block.fileKey];\n    if (url) {\n      html += `\n        <div style=\"text-align:center;margin:16px 0;\">\n          <img src=\"${url}\" style=\"max-width:100%;height:auto;\" />\n        </div>\n      `;\n    }\n  }\n});\n\nreturn [{\n  json: {\n    title,\n    html,\n    blogIds\n  }\n}];\n"
+        "httpMethod": "POST",
+        "path": "blog-post-production",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": false
+        }
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        1648,
+        1280
+      ],
+      "id": "c657da4c-fef0-4fac-bb3f-ae2dfc34abc3",
+      "name": "Receive Blog Post Request",
+      "webhookId": "ee8d1e83-23e9-4b0e-bf82-33c34d9368b9"
+    },
+    {
+      "parameters": {
+        "jsCode": "const headers = $input.first().json.headers || {};\nconst apiKey = headers['x-api-key'] || headers['X-API-KEY'] || headers['x-api-key'.toLowerCase()];\nif (apiKey !== $env.N8N_API_KEY) {\n  return [{ json: { success: false, message: 'Unauthorized request' } }];\n}\nreturn $input.all();"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        -976,
-        -352
+        1872,
+        1280
       ],
-      "id": "839794e2-0e86-4160-843b-eb21d86729a8",
-      "name": "Generate Blogger HTML Content1"
+      "id": "26d79ae8-1889-4315-a5e9-c2846875960d",
+      "name": "Auth – Validate API Key & Blog Ids",
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const title = $json.title ?? $json.body?.title ?? 'Untitled';\nconst rawBlocks = $json.blocks ?? $json.body?.blocks;\nconst rawBlogIds = $json.blogIds ?? $json.body?.blogIds;\n\nfunction safeParseArray(input) {\n  if (!input) return [];\n  if (Array.isArray(input)) return input;\n  if (typeof input !== 'string') return [];\n  try {\n    let cleaned = input.trim();\n    if ((cleaned.startsWith('\"') && cleaned.endsWith('\"')) || (cleaned.startsWith(\"'\") && cleaned.endsWith(\"'\"))) {\n      cleaned = cleaned.slice(1, -1);\n    }\n    const parsed = JSON.parse(cleaned);\n    return Array.isArray(parsed) ? parsed : [];\n  } catch { return []; }\n}\n\nconst blocks = safeParseArray(rawBlocks);\nconst blogIds = safeParseArray(rawBlogIds);\nconst binaries = $binary || {};\nconst output = [];\n\nblocks.forEach(block => {\n  if (block?.type === 'image' && block?.fileKey && binaries[block.fileKey]) {\n    output.push({ json: { fileKey: block.fileKey, blocks, title, blogIds }, binary: { image: binaries[block.fileKey] } });\n  }\n});\n\nif (output.length === 0) {\n  return [{ json: { blocks, title, blogIds } }];\n}\nreturn output;\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2096,
+        1280
+      ],
+      "id": "96ca3559-5141-4b93-9194-e4057b0c3a52",
+      "name": "Extract Blocks & Images"
     },
     {
       "parameters": {
@@ -54,41 +87,11 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.3,
       "position": [
-        -2096,
-        -480
+        2320,
+        1184
       ],
-      "id": "c4ac96e4-3104-4da2-92f1-129290661c3d",
+      "id": "2615a2a8-c347-45ea-b102-808d729f391f",
       "name": "Check – Has Images"
-    },
-    {
-      "parameters": {
-        "jsCode": "/**\n * Collect all incoming items from previous nodes.\n * These typically include Cloudinary upload results and\n * shared content metadata.\n */\nconst items = $input.all();\n\n/**\n * Aggregated data containers\n */\nlet secureUrls = [];\nlet imageKeys = [];\nlet blocks = [];\nlet title = 'Untitled';\nlet blogIds = [];\n\n/**\n * 1️⃣ Extract Cloudinary secure URLs\n * Assumes one item contains the `secure_urls` array\n * returned by the upload step.\n */\nitems.forEach(item => {\n  if (Array.isArray(item.json.secure_urls)) {\n    secureUrls = item.json.secure_urls;\n  }\n});\n\n/**\n * 2️⃣ Collect image file keys\n * Order is preserved to correctly map images\n * back to their original blocks.\n */\nitems.forEach(item => {\n  if (item.json.fileKey) {\n    imageKeys.push(item.json.fileKey);\n  }\n});\n\n/**\n * 3️⃣ Extract shared content data (once)\n * Blocks, title, and blog IDs are identical across items,\n * so the last valid occurrence is sufficient.\n */\nitems.forEach(item => {\n  if (Array.isArray(item.json.blocks)) {\n    blocks = item.json.blocks;\n  }\n\n  if (item.json.title) {\n    title = item.json.title;\n  }\n\n  if (Array.isArray(item.json.blogIds)) {\n    blogIds = item.json.blogIds;\n  }\n});\n\n/**\n * 4️⃣ Build a lookup map of fileKey → secure URL\n * This enables easy replacement of image placeholders\n * inside the content blocks.\n */\nlet imageMap = {};\n\nimageKeys.forEach((key, index) => {\n  if (secureUrls[index]) {\n    imageMap[key] = secureUrls[index];\n  }\n});\n\n/**\n * Return a single consolidated item containing:\n * - Original content blocks\n * - Resolved image URLs\n * - Title\n * - Blog associations\n */\nreturn [{\n  json: {\n    blocks,\n    title,\n    imageMap,\n    blogIds\n  }\n}];\n"
-      },
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        -1200,
-        -352
-      ],
-      "id": "3ecc1a15-7e5b-4048-a7aa-5e3bfd9932dc",
-      "name": "Mapper – Image Key to URL"
-    },
-    {
-      "parameters": {
-        "respondWith": "json",
-        "responseBody": "={{ $json }}",
-        "options": {
-          "responseCode": "={{ Number($json.success === false ? 400 : 200) }}"
-        }
-      },
-      "type": "n8n-nodes-base.respondToWebhook",
-      "typeVersion": 1.5,
-      "position": [
-        160,
-        -384
-      ],
-      "id": "36c23af8-f59e-4c7a-bea3-2e7f01e2f943",
-      "name": "API – Send Response"
     },
     {
       "parameters": {
@@ -114,25 +117,23 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.3,
       "position": [
-        -1872,
-        -608
+        2544,
+        1056
       ],
-      "id": "ae4032b5-d1e6-4c16-8209-c10f3545f47f",
-      "name": "Cloudinary – Upload Image",
-      "alwaysOutputData": false,
-      "notesInFlow": false
+      "id": "c7a75a3a-753b-448f-95df-1a54fcdce028",
+      "name": "Cloudinary – Upload Image"
     },
     {
       "parameters": {
-        "jsCode": "const items = $input.all();\n\nconst secureUrls = [];\n\nitems.forEach(item => {\n  if (item.json.secure_url) {\n    secureUrls.push(item.json.secure_url);\n  }\n});\n\nreturn [{\n  json: {\n    secure_urls: secureUrls\n  }\n}];\n"
+        "jsCode": "const items = $input.all();\nconst secureUrls = [];\nitems.forEach(item => { if (item.json.secure_url) secureUrls.push(item.json.secure_url); });\nreturn [{ json: { secure_urls: secureUrls } }];\n"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        -1664,
-        -608
+        2752,
+        1056
       ],
-      "id": "4f0642b2-a9fc-425a-b299-fd3e75c576ef",
+      "id": "ca30c188-4de5-4156-a1da-231cb451c952",
       "name": "Cloudinary – Collect Image URLs",
       "alwaysOutputData": true
     },
@@ -141,30 +142,95 @@
       "type": "n8n-nodes-base.merge",
       "typeVersion": 3.2,
       "position": [
-        -1424,
-        -352
+        2992,
+        1312
       ],
-      "id": "00bbc482-96db-4411-b3ba-ec36274e00d3",
-      "name": "Merge – Content + Images",
-      "alwaysOutputData": false
+      "id": "24beca86-000d-4f1c-890b-8c02b9ed12c9",
+      "name": "Merge – Content + Images"
     },
     {
       "parameters": {
-        "jsCode": "let blogIds = $json.blogIds;\n\nif (!Array.isArray(blogIds) || blogIds.length === 0) {\n  return [{\n    json: {\n      success: false,\n      message: \"No Blog IDs provided\"\n    }\n  }];\n}\n\n// Normalize blogIds\nif (typeof blogIds === 'string') {\n  try {\n    blogIds = JSON.parse(blogIds);\n  } catch {\n    throw new Error('Invalid Blog IDs format');\n  }\n}\n\n\n\nconst { title, html } = $json;\n\nif (!html) {\n  throw new Error('HTML content missing');\n}\n\nreturn blogIds.map(blogId => ({\n  json: {\n    blogId,\n    title,\n    html\n  }\n}));\n"
+        "jsCode": "const items = $input.all();\nlet secureUrls = [], imageKeys = [], blocks = [], title = 'Untitled', blogIds = [];\nitems.forEach(item => { if (Array.isArray(item.json.secure_urls)) secureUrls = item.json.secure_urls; });\nitems.forEach(item => { if (item.json.fileKey) imageKeys.push(item.json.fileKey); });\nitems.forEach(item => {\n  if (Array.isArray(item.json.blocks)) blocks = item.json.blocks;\n  if (item.json.title) title = item.json.title;\n  if (Array.isArray(item.json.blogIds)) blogIds = item.json.blogIds;\n});\nlet imageMap = {};\nimageKeys.forEach((key, index) => { if (secureUrls[index]) imageMap[key] = secureUrls[index]; });\nreturn [{ json: { blocks, title, imageMap, blogIds } }];\n"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        -528,
-        -352
+        3216,
+        1312
       ],
-      "id": "c8a2e4a4-6d95-40f1-b96e-fc09376dfe2d",
+      "id": "5a33b587-a32c-40c1-9e50-a37e7a42fd4f",
+      "name": "Mapper – Image Key to URL"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst source = items[0];\nconst title = source.json.title || 'Untitled';\nconst blocks = source.json.blocks || [];\nconst imageMap = source.json.imageMap || {};\nconst blogIds = source.json.blogIds || [];\n\nlet html = '';\nconst escapeHtml = (str) =>\n  str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\\n/g, '<br>');\n\nblocks.forEach(block => {\n  if (block.type === 'text' && block.value) {\n    html += `<p>${escapeHtml(block.value)}</p>\\n`;\n  }\n  if (block.type === 'image') {\n    const url = imageMap[block.fileKey];\n    if (url) {\n      html += `\\n<div style=\"text-align:center;margin:16px 0;\">\\n  <img src=\"${url}\" style=\"max-width:100%;height:auto;\" />\\n</div>\\n`;\n    }\n  }\n});\n\nreturn [{ json: { title, html, blogIds } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3440,
+        1312
+      ],
+      "id": "bab24032-d5ae-4152-a8f3-0e1ac58238d2",
+      "name": "Generate Blogger HTML Content"
+    },
+    {
+      "parameters": {
+        "jsCode": "const html = $json.html || '';\nif (!html.trim()) {\n  return [{ json: { success: false, message: 'HTML content missing' } }];\n}\nreturn [$json];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3664,
+        1312
+      ],
+      "id": "e6ed91d3-135c-4ead-8972-10b9e469e7f4",
+      "name": "Validate – Content Not Empty"
+    },
+    {
+      "parameters": {
+        "jsCode": "let blogIds = $json.blogIds;\n\nif (!Array.isArray(blogIds) || blogIds.length === 0) {\n  return [{ json: { success: false, message: 'No Blog IDs provided' } }];\n}\n\nif (typeof blogIds === 'string') {\n  try { blogIds = JSON.parse(blogIds); }\n  catch { throw new Error('Invalid Blog IDs format'); }\n}\n\nconst { title, html } = $json;\nif (!html) throw new Error('HTML content missing');\n\n/**\n * HUMANIZATION #1 — SHUFFLE BLOG ORDER\n *\n * Real humans don't always post to blogs in the same order.\n * Shuffling the blog IDs means posting order varies each run,\n * making the pattern look less mechanical to any observer.\n */\nconst shuffled = [...blogIds].sort(() => Math.random() - 0.5);\n\nreturn shuffled.map(blogId => ({\n  json: { blogId, title, html }\n}));\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3888,
+        1312
+      ],
+      "id": "af250740-360e-4b87-8d7f-cdb974e5a08d",
       "name": "Expand – Create Post per Blog"
     },
     {
       "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        4400,
+        1376
+      ],
+      "id": "a3fe635b-e197-410b-849d-b0af82de36e3",
+      "name": "Loop Over Items"
+    },
+    {
+      "parameters": {
+        "amount": "={{ $json._humanWaitSeconds }}"
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        4768,
+        1520
+      ],
+      "id": "44364bd7-e08b-4ac0-ab35-399e674d4962",
+      "name": "Wait",
+      "webhookId": "8a3ee120-6c27-418d-960f-982c7895960f"
+    },
+    {
+      "parameters": {
         "method": "POST",
-        "url": "=https://www.googleapis.com/blogger/v3/blogs/{{ $json.blogId }}/posts",
+        "url": "=https://www.googleapis.com/blogger/v3/blogs/{{ $json.blogId }}/posts?isDraft=true",
         "authentication": "predefinedCredentialType",
         "nodeCredentialType": "googleOAuth2Api",
         "sendBody": true,
@@ -185,83 +251,101 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.3,
       "position": [
-        -304,
-        -352
+        4992,
+        1520
       ],
-      "id": "a2360d5c-40f3-414e-ba9f-132dee730b53",
+      "id": "c2a8a542-95cd-4f04-9eed-8b3ae26b6425",
       "name": "Blogger – Create Draft Post",
       "retryOnFail": false,
       "alwaysOutputData": true,
       "executeOnce": false,
       "credentials": {
         "googleOAuth2Api": {
-          "id": "TGXDQItya7IezqIn",
-          "name": "Google account"
+          "id": "RQBeW5n5nJOWMWuA",
+          "name": "Google account 2"
         }
       },
       "onError": "continueRegularOutput"
     },
     {
       "parameters": {
-        "jsCode": "const html = $json.html || '';\n\n// Final safety check\nif (!html.trim()) {\n  return [{\n    json: {\n      success: false,\n      message: \"HTML content missing\"\n    }\n  }];\n}\n\nreturn [$json];\n"
+        "jsCode": "/**\n * COLLECT RESULTS ACROSS LOOP ITERATIONS\n *\n * Stores each Blogger API result in global static data.\n * Also strips the internal _humanWaitSeconds field before storing.\n */\n\nconst globalData = $getWorkflowStaticData('global');\n\nif (!Array.isArray(globalData.blogPostResults)) {\n  globalData.blogPostResults = [];\n}\n\nconst current = $input.first().json;\n\nif (current?.error) {\n  globalData.blogPostResults.push({\n    blogId: current.blogId || current.blog?.id || null,\n    status: 'failed',\n    message: current.error.message || 'Failed to create draft post',\n    statusCode: current.error.code || 500\n  });\n} else {\n  globalData.blogPostResults.push({\n    blogId: current.blog?.id || current.blogId || null,\n    status: 'success',\n    message: 'Draft post created successfully',\n    postId: current.id || null,\n    url: current.url || null\n  });\n}\n\nreturn [$input.first()];\n"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        -752,
-        -352
+        5216,
+        1520
       ],
-      "id": "3db9b29a-4deb-4875-8345-ef3ecba8dd02",
-      "name": "Validate – Content Not Empty"
+      "id": "60be1075-a31f-443e-a047-584549da5472",
+      "name": "Collect – Store Result1"
     },
     {
       "parameters": {
-        "httpMethod": "POST",
-        "path": "blog-post-production",
-        "responseMode": "responseNode",
+        "jsCode": "/**\n * FINAL AGGREGATION + HUMANIZATION #3 — WARM RESPONSE MESSAGES\n *\n * Instead of cold machine-language like \"Operation completed: 3/3\",\n * the response uses natural, conversational language that varies\n * based on outcome — like a person would actually write.\n */\n\nconst globalData = $getWorkflowStaticData('global');\n\nconst posts = Array.isArray(globalData.blogPostResults)\n  ? globalData.blogPostResults\n  : [];\n\nlet successCount = 0;\nlet failureCount = 0;\n\nposts.forEach(post => {\n  if (post.status === 'success') successCount++;\n  else failureCount++;\n});\n\nconst total = successCount + failureCount;\nlet summaryMessage = '';\nlet success = true;\n\n/**\n * HUMANIZATION #3 — VARIED, WARM RESPONSE LANGUAGE\n * Multiple message variants per outcome so responses\n * never sound identical on repeated runs.\n */\n\nif (total === 0) {\n  success = false;\n  summaryMessage = \"Hmm, it looks like no posts were processed. Please check your Blog IDs and try again.\";\n\n} else if (total === 1) {\n  if (successCount === 1) {\n    const variants = [\n      \"Your draft post is live — looking good!\",\n      \"All done! The draft has been created successfully.\",\n      \"Got it! Your post has been saved as a draft.\",\n      \"Done! The draft is ready for your review.\"\n    ];\n    summaryMessage = variants[Math.floor(Math.random() * variants.length)];\n  } else {\n    success = false;\n    summaryMessage = `Oops — couldn't create the draft post. ${\n      posts[0]?.message || 'Please double-check the Blog ID and permissions.'\n    }`;\n  }\n\n} else {\n  if (failureCount === 0) {\n    const variants = [\n      `All ${successCount} drafts created — great work!`,\n      `Nailed it! All ${successCount} blog posts have been saved as drafts.`,\n      `Done and done — ${successCount} drafts are ready for your review.`,\n      `Everything went smoothly! All ${successCount} posts are drafted.`\n    ];\n    summaryMessage = variants[Math.floor(Math.random() * variants.length)];\n\n  } else if (successCount === 0) {\n    success = false;\n    summaryMessage = `Something went wrong — none of the ${failureCount} posts could be created. Please check your Blog IDs and permissions.`;\n\n  } else {\n    success = false;\n    summaryMessage = `Almost there! ${successCount} post${\n      successCount > 1 ? 's' : ''\n    } created successfully, but ${failureCount} didn't go through. You may want to retry those.`;\n  }\n}\n\n/**\n * HUMANIZATION #4 — RELATIVE TIMING IN RESPONSE\n * Show how long the session took, like a human would mention it.\n */\nconst globalStart = globalData.sessionStartedAt || null;\nlet timingNote = null;\nif (globalStart) {\n  const elapsed = Math.round((Date.now() - globalStart) / 1000);\n  timingNote = elapsed < 60\n    ? `Completed in about ${elapsed} seconds.`\n    : `Completed in about ${Math.round(elapsed / 60)} minute(s).`;\n}\n\n// ✅ Clear store for the next workflow run\nglobalData.blogPostResults = [];\nglobalData.sessionStartedAt = null;\n\nreturn [{\n  json: {\n    success,\n    message: summaryMessage,\n    ...(timingNote ? { timing: timingNote } : {}),\n    summary: { total, success: successCount, failed: failureCount },\n    posts\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5216,
+        1200
+      ],
+      "id": "607003a6-8f17-412c-926c-d6550aa7bf73",
+      "name": "Handle Blogger Error"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
         "options": {
-          "rawBody": false
+          "responseCode": "={{ Number($json.success === false ? 400 : 200) }}"
         }
       },
-      "type": "n8n-nodes-base.webhook",
-      "typeVersion": 2.1,
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
       "position": [
-        -2768,
-        -384
+        5472,
+        1200
       ],
-      "id": "c8696db4-3800-4b16-b17f-10f4271675dc",
-      "name": "Receive Blog Post Request",
-      "webhookId": "ee8d1e83-23e9-4b0e-bf82-33c34d9368b9"
-    },
-    {
-      "parameters": {
-        "jsCode": "/**\n * Extract headers from the first incoming item.\n * Defaults to an empty object to avoid runtime errors.\n */\nconst headers = $input.first().json.headers || {};\n\n/**\n * Retrieve API key from headers.\n * Header names are checked in multiple common casings\n * to ensure compatibility across clients and gateways.\n */\nconst apiKey =\n  headers['x-api-key'] ||\n  headers['X-API-KEY'] ||\n  headers['x-api-key'.toLowerCase()];\n\n/**\n * Validate API key to authorize request.\n * If validation fails, short-circuit the workflow\n * and return a standardized unauthorized response.\n */\nif (apiKey !== $env.N8N_API_KEY) {\n  return [{\n    json: {\n      success: false,\n      message: 'Unauthorized request'\n    }\n  }];\n}\n\n/**\n * Authorization successful.\n * Forward all incoming items to downstream nodes.\n */\nreturn $input.all();"
-      },
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        -2544,
-        -384
-      ],
-      "id": "fd287cb1-bba9-42ef-8d7f-302f56ae1292",
-      "name": "Auth – Validate API Key & Blog Ids"
-    },
-    {
-      "parameters": {
-        "jsCode": "const items = $input.all();\n\nconst posts = [];\nlet successCount = 0;\nlet failureCount = 0;\n\nitems.forEach(item => {\n  // ❌ ERROR CASE\n  if (item.json?.error) {\n    failureCount++;\n\n    posts.push({\n      blogId: item.json.blogId || item.json.blog?.id || null,\n      status: 'failed',\n      message: item.json.error.message || 'Failed to create draft post',\n      statusCode: item.json.error.code || 500\n    });\n\n    return;\n  }\n\n  // ✅ SUCCESS CASE\n  successCount++;\n\n  posts.push({\n    blogId: item.json.blog?.id || item.json.blogId || null,\n    status: 'success',\n    message: 'Draft post created successfully',\n    postId: item.json.id || null,\n    url: item.json.url || null\n  });\n});\n\nconst total = successCount + failureCount;\n\n/**\n * 🧠 Build frontend-friendly message\n */\nlet summaryMessage = '';\nlet success = true;\n\nif (total === 1) {\n  // 🔹 SINGLE BLOG CASE\n  if (successCount === 1) {\n    summaryMessage = 'Draft post created successfully.';\n  } else {\n    success = false;\n    summaryMessage = `Failed to create draft post. ${\n      posts[0]?.message || 'Please check Blog ID and permissions.'\n    }`;\n  }\n} else {\n  // 🔹 MULTIPLE BLOG CASE\n  if (failureCount === 0) {\n    summaryMessage = `All ${successCount} blog posts were created successfully.`;\n  } else if (successCount === 0) {\n    success = false;\n    summaryMessage = `Failed to create posts for all ${failureCount} blogs. Please check Blog IDs and permissions.`;\n  } else {\n    success = false;\n    summaryMessage = `Posts created for ${successCount} blogs, but failed for ${failureCount} blogs.`;\n  }\n}\n\n/**\n * ✅ Final response for frontend\n */\nreturn [{\n  json: {\n    success,\n    message: summaryMessage,\n    summary: {\n      total,\n      success: successCount,\n      failed: failureCount\n    },\n    posts\n  }\n}];\n"
-      },
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        -64,
-        -352
-      ],
-      "id": "fab6782b-b81b-47f0-88fb-b6543add2fda",
-      "name": "Handle Blogger Error"
+      "id": "6bee85ea-5002-4d55-96de-4aa5d19720e8",
+      "name": "API – Send Response"
     }
   ],
   "connections": {
-    "Extract Blocks & Images1": {
+    "Calculate – Human Wait Time": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Receive Blog Post Request": {
+      "main": [
+        [
+          {
+            "node": "Auth – Validate API Key & Blog Ids",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Auth – Validate API Key & Blog Ids": {
+      "main": [
+        [
+          {
+            "node": "Extract Blocks & Images",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Blocks & Images": {
       "main": [
         [
           {
@@ -273,17 +357,6 @@
             "node": "Merge – Content + Images",
             "type": "main",
             "index": 1
-          }
-        ]
-      ]
-    },
-    "Generate Blogger HTML Content1": {
-      "main": [
-        [
-          {
-            "node": "Validate – Content Not Empty",
-            "type": "main",
-            "index": 0
           }
         ]
       ]
@@ -304,22 +377,6 @@
             "index": 0
           }
         ]
-      ]
-    },
-    "Mapper – Image Key to URL": {
-      "main": [
-        [
-          {
-            "node": "Generate Blogger HTML Content1",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "API – Send Response": {
-      "main": [
-        []
       ]
     },
     "Cloudinary – Upload Image": {
@@ -355,22 +412,22 @@
         ]
       ]
     },
-    "Expand – Create Post per Blog": {
+    "Mapper – Image Key to URL": {
       "main": [
         [
           {
-            "node": "Blogger – Create Draft Post",
+            "node": "Generate Blogger HTML Content",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Blogger – Create Draft Post": {
+    "Generate Blogger HTML Content": {
       "main": [
         [
           {
-            "node": "Handle Blogger Error",
+            "node": "Validate – Content Not Empty",
             "type": "main",
             "index": 0
           }
@@ -388,22 +445,62 @@
         ]
       ]
     },
-    "Receive Blog Post Request": {
+    "Expand – Create Post per Blog": {
       "main": [
         [
           {
-            "node": "Auth – Validate API Key & Blog Ids",
+            "node": "Loop Over Items",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Auth – Validate API Key & Blog Ids": {
+    "Loop Over Items": {
       "main": [
         [
           {
-            "node": "Extract Blocks & Images1",
+            "node": "Handle Blogger Error",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Calculate – Human Wait Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Blogger – Create Draft Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Blogger – Create Draft Post": {
+      "main": [
+        [
+          {
+            "node": "Collect – Store Result1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect – Store Result1": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
             "type": "main",
             "index": 0
           }
@@ -424,6 +521,6 @@
   },
   "pinData": {},
   "meta": {
-    "instanceId": "7ea3e66c8427a0d034f60f7f70157f9dc60ad8abe02ce7e461a71f2335abb59d"
+    "instanceId": "2c6499587e96dc00dbe24e2a39efc285f412a0a80a25fd09190e9adf501d77db"
   }
 }
